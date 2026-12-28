@@ -1,0 +1,6 @@
+{
+  "framework": null,
+  "installCommand": "npm ci && curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --target wasm32-unknown-unknown",
+  "buildCommand": "PATH=\"$HOME/.cargo/bin:$PATH\" npm run build",
+  "outputDirectory": "dist"
+}

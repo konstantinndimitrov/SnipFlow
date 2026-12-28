@@ -1,0 +1,19 @@
+{
+  "name": "snipflow",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "wasm": "wasm-pack build --target web --out-dir web/pkg",
+    "dev": "npm run wasm -- --dev && vite web",
+    "build": "npm run wasm && vite build web --outDir ../dist --emptyOutDir",
+    "test": "cargo test"
+  },
+  "dependencies": {
+    "@mediabunny/aac-encoder": "^1.66.8",
+    "mediabunny": "^1.66.8"
+  },
+  "devDependencies": {
+    "vite": "^8.4.6",
+    "wasm-pack": "^0.15.2"
+  }
+}

@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SnipFlow – video editor</title>
+<meta name="description" content="Trim clips, add text, captions and music, and export an MP4, all in your browser.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='4' fill='%23f2b134'/><path d='M4 11 12 5M4 5l8 6' stroke='%231d1b18' stroke-width='2'/></svg>">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>SnipFlow</h1>
+  <button id="undo" title="Undo (Ctrl+Z)">Undo</button>
+  <button id="redo" title="Redo (Ctrl+Shift+Z)">Redo</button>
+  <span class="gap"></span>
+  <label>Shape
+    <select id="shape">
+      <option value="1920x1080">Wide 16:9</option>
+      <option value="1080x1920">Tall 9:16</option>
+      <option value="1080x1080">Square 1:1</option>
+    </select>
+  </label>
+  <button id="export" class="primary">Export MP4</button>
+</header>
+
+<main>
+  <section id="add" aria-label="Add to timeline">
+    <h2>Add</h2>
+    <button id="add-clip">Video or image</button>
+    <button id="add-music">Music</button>
+    <button id="add-text">Text</button>
+    <button id="add-caption">Caption</button>
+    <button id="add-srt">Caption file (.srt, .vtt)</button>
+    <p>New text and music land at the playhead. You can also drop files anywhere on this page.</p>
+    <p>Your files never leave this computer.</p>
+    <input type="file" id="clip-file" accept="video/*,image/*,.mkv" multiple hidden>
+    <input type="file" id="music-file" accept="audio/*" multiple hidden>
+    <input type="file" id="srt-file" accept=".srt,.vtt" hidden>
+  </section>
+
+  <section id="stage" aria-label="Preview">
+    <canvas id="preview" width="1920" height="1080"></canvas>
+    <p id="empty">Add a video or image to start</p>
+  </section>
+
+  <section id="inspector" aria-label="Selected item"></section>
+</main>
+
+<section id="editor" aria-label="Timeline">
+  <div id="transport">
+    <button id="play" title="Play or pause (Space)">Play</button>
+    <output id="clock">0:00.0 / 0:00.0</output>
+    <button id="split" title="Split at playhead (S)">Split</button>
+    <button id="delete" title="Delete (Del)">Delete</button>
+    <span class="gap"></span>
+    <label>Zoom <input type="range" id="zoom" min="4" max="200" value="50"></label>
+  </div>
+  <div id="scroll">
+    <div id="tracks">
+      <div id="ruler" role="slider" tabindex="0" aria-label="Playhead" aria-valuemin="0"></div>
+      <div id="lanes"></div>
+      <div id="playhead"></div>
+    </div>
+  </div>
+</section>
+
+<p id="message" role="status"></p>
+
+<dialog id="exporting">
+  <h2>Exporting</h2>
+  <progress id="progress" max="1" value="0"></progress>
+  <p>Keep this tab open until it finishes.</p>
+  <button id="cancel">Cancel export</button>
+</dialog>
+<script type="module" src="main.js"></script>
+</body>
+</html>
