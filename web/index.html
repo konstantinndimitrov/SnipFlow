@@ -11,6 +11,8 @@
 <body inert>
 <header>
   <h1>SnipFlow</h1>
+  <button id="projects">Projects</button>
+  <input id="name" aria-label="Project name" maxlength="80">
   <button id="undo" title="Undo (Ctrl+Z)">Undo</button>
   <button id="redo" title="Redo (Ctrl+Shift+Z)">Redo</button>
   <span class="gap"></span>
@@ -28,13 +30,17 @@
   <section id="add" aria-label="Add to timeline">
     <h2>Add</h2>
     <button id="add-clip">Video or image</button>
+    <button id="add-overlay">Overlay on top</button>
     <button id="add-music">Music</button>
+    <button id="record">Record voice</button>
     <button id="add-text">Text</button>
     <button id="add-caption">Caption</button>
+    <button id="auto-captions">Captions from speech</button>
     <button id="add-srt">Caption file (.srt, .vtt)</button>
-    <p>New text and music land at the playhead. You can also drop files anywhere on this page.</p>
-    <p>Your files never leave this computer.</p>
+    <p>Everything except main clips lands at the playhead. You can also drop files anywhere on this page.</p>
+    <p>Your files never leave this device. Projects are saved in this browser.</p>
     <input type="file" id="clip-file" accept="video/*,image/*,.mkv" multiple hidden>
+    <input type="file" id="overlay-file" accept="video/*,image/*,.mkv" multiple hidden>
     <input type="file" id="music-file" accept="audio/*" multiple hidden>
     <input type="file" id="srt-file" accept=".srt,.vtt" hidden>
   </section>
@@ -60,6 +66,7 @@
     <div id="tracks">
       <div id="ruler" role="slider" tabindex="0" aria-label="Playhead" aria-valuemin="0"></div>
       <div id="lanes"></div>
+      <div id="snapline" hidden></div>
       <div id="playhead"></div>
     </div>
   </div>
@@ -72,6 +79,33 @@
   <progress id="progress" max="1" value="0"></progress>
   <p>Keep this tab open until it finishes.</p>
   <button id="cancel">Cancel export</button>
+</dialog>
+
+<dialog id="listening">
+  <h2>Captions from speech</h2>
+  <form id="listen-form">
+    <label>Spoken language <select id="language"></select></label>
+    <label>Speech model
+      <select id="model">
+        <option value="onnx-community/whisper-base_timestamped">Quick (77 MB download)</option>
+        <option value="onnx-community/whisper-small_timestamped">More accurate, slower (249 MB download)</option>
+      </select>
+    </label>
+    <p>Listens to your clips and voiceovers, not to music. Replaces the captions you have now; Undo brings them back.</p>
+    <button class="primary">Make captions</button>
+  </form>
+  <div id="listen-progress" hidden>
+    <p id="listen-status" role="status"></p>
+    <progress id="listen-bar" max="1" value="0"></progress>
+  </div>
+  <button id="listen-cancel">Cancel</button>
+</dialog>
+
+<dialog id="project-list">
+  <h2>Projects</h2>
+  <ul></ul>
+  <button id="new-project" class="primary">New project</button>
+  <button id="close-projects">Close</button>
 </dialog>
 <script type="module" src="main.js"></script>
 </body>

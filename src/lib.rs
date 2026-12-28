@@ -10,6 +10,7 @@ const UNDO_LIMIT: usize = 200;
 enum Kind {
     Video,
     Image,
+    Overlay,
     Text,
     Caption,
     Audio,
@@ -22,7 +23,7 @@ impl Kind {
     }
 }
 
-#[derive(Clone, PartialEq, Debug, Serialize)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 struct Item {
     id: u32,
     kind: Kind,
@@ -33,22 +34,103 @@ struct Item {
     dur: f64,
     /// Source length in seconds; 0 means it can be stretched freely (images, text).
     limit: f64,
+    /// Seconds shared with the previous main clip while a transition runs; set by `pack`.
+    overlap: f64,
+    speed: f64,
+    /// When each word starts, relative to `start`; empty when unknown.
+    words: Vec<f64>,
+    #[serde(flatten)]
+    style: Style,
+}
+
+/// Everything the inspector can change without moving anything on the timeline.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+struct Style {
     volume: f64,
+    fade_in: f64,
+    fade_out: f64,
+    /// Lower this item while other clips have sound.
+    duck: bool,
     text: String,
+    font: String,
+    color: String,
+    size: f64,
+    animation: String,
+    highlight: bool,
     x: f64,
     y: f64,
-    size: f64,
-    color: String,
+    scale: f64,
+    /// Cover the whole frame instead of fitting inside it.
+    fill: bool,
+    crop_x: f64,
+    crop_y: f64,
+    brightness: f64,
+    contrast: f64,
+    saturation: f64,
+    warmth: f64,
+    /// How this clip replaces the previous one.
+    transition: String,
+    transition_dur: f64,
+}
+
+impl Default for Style {
+    fn default() -> Style {
+        Style {
+            volume: 1.0,
+            fade_in: 0.0,
+            fade_out: 0.0,
+            duck: false,
+            text: String::new(),
+            font: "Rubik".into(),
+            color: "#ffffff".into(),
+            size: 0.1,
+            animation: "none".into(),
+            highlight: false,
+            x: 0.5,
+            y: 0.5,
+            scale: 1.0,
+            fill: false,
+            crop_x: 0.0,
+            crop_y: 0.0,
+            brightness: 1.0,
+            contrast: 1.0,
+            saturation: 1.0,
+            warmth: 0.0,
+            transition: "none".into(),
+            transition_dur: 0.5,
+        }
+    }
+}
+
+impl Style {
+    fn clamp(&mut self) {
+        for (value, min, max) in [
+            (&mut self.volume, 0.0, 1.0),
+            (&mut self.fade_in, 0.0, 10.0),
+            (&mut self.fade_out, 0.0, 10.0),
+            (&mut self.size, 0.02, 0.4),
+            (&mut self.x, 0.0, 1.0),
+            (&mut self.y, 0.0, 1.0),
+            (&mut self.scale, 0.1, 5.0),
+            (&mut self.crop_x, 0.0, 0.45),
+            (&mut self.crop_y, 0.0, 0.45),
+            (&mut self.brightness, 0.0, 2.0),
+            (&mut self.contrast, 0.0, 2.0),
+            (&mut self.saturation, 0.0, 2.0),
+            (&mut self.warmth, -1.0, 1.0),
+            (&mut self.transition_dur, 0.1, 3.0),
+        ] {
+            *value = value.clamp(min, max);
+        }
+    }
 }
 
 #[derive(Deserialize)]
-struct Patch {
-    volume: Option<f64>,
-    text: Option<String>,
-    x: Option<f64>,
-    y: Option<f64>,
-    size: Option<f64>,
-    color: Option<String>,
+struct Word {
+    text: String,
+    start: f64,
+    end: f64,
 }
 
 #[wasm_bindgen]
@@ -65,6 +147,14 @@ impl Timeline {
     #[wasm_bindgen(constructor)]
     pub fn new() -> Timeline {
         Timeline::default()
+    }
+
+    /// Opens a saved project; its undo history starts empty.
+    pub fn load(items: &str) -> Result<Timeline, JsError> {
+        let mut items: Vec<Item> = serde_json::from_str(items)?;
+        items.iter_mut().for_each(|i| i.style.clamp());
+        let next_id = items.iter().map(|i| i.id).max().unwrap_or(0);
+        Ok(Timeline { items, next_id, ..Timeline::default() })
     }
 
     pub fn items(&self) -> String {
@@ -120,7 +210,7 @@ impl Timeline {
         if let Some(i) = self.get(id) {
             let mut max = f64::MAX;
             if i.limit > 0.0 {
-                max = i.offset + i.dur;
+                max = i.offset / i.speed + i.dur;
             }
             if !i.kind.is_main() {
                 max = max.min(i.start + i.dur);
@@ -128,8 +218,9 @@ impl Timeline {
             let dur = dur.min(max).max(MIN_DUR);
             let delta = i.dur - dur;
             if i.limit > 0.0 {
-                i.offset = (i.offset + delta).max(0.0);
+                i.offset = (i.offset + delta * i.speed).max(0.0);
             }
+            i.words.iter_mut().for_each(|w| *w -= delta);
             i.start += delta;
             i.dur = dur;
             self.pack();
@@ -139,8 +230,18 @@ impl Timeline {
     /// Drags the right edge: the in-point stays put.
     pub fn trim_right(&mut self, id: u32, dur: f64) {
         if let Some(i) = self.get(id) {
-            let max = if i.limit > 0.0 { i.limit - i.offset } else { f64::MAX };
+            let max = if i.limit > 0.0 { (i.limit - i.offset) / i.speed } else { f64::MAX };
             i.dur = dur.min(max).max(MIN_DUR);
+            self.pack();
+        }
+    }
+
+    /// Plays the same stretch of the source faster or slower.
+    pub fn set_speed(&mut self, id: u32, speed: f64) {
+        if let Some(i) = self.get(id).filter(|i| i.limit > 0.0) {
+            let speed = speed.clamp(0.25, 4.0);
+            i.dur = (i.dur * i.speed / speed).max(MIN_DUR);
+            i.speed = speed;
             self.pack();
         }
     }
@@ -176,11 +277,16 @@ impl Timeline {
         right.start += cut;
         right.dur -= cut;
         if right.limit > 0.0 {
-            right.offset += cut;
+            right.offset += cut * right.speed;
         }
+        right.words.iter_mut().for_each(|w| *w -= cut);
+        right.style.fade_in = 0.0;
+        right.style.transition = "none".into();
+        left.style.fade_out = 0.0;
         self.next_id += 1;
         right.id = self.next_id;
         self.items.insert(pos + 1, right);
+        self.pack();
         true
     }
 
@@ -189,17 +295,37 @@ impl Timeline {
         self.pack();
     }
 
+    /// Merges a JSON object of `Style` fields into one item.
     pub fn update(&mut self, id: u32, patch: &str) -> Result<(), JsError> {
-        let p: Patch = serde_json::from_str(patch)?;
         if let Some(i) = self.get(id) {
-            i.volume = p.volume.unwrap_or(i.volume).clamp(0.0, 1.0);
-            i.x = p.x.unwrap_or(i.x).clamp(0.0, 1.0);
-            i.y = p.y.unwrap_or(i.y).clamp(0.0, 1.0);
-            i.size = p.size.unwrap_or(i.size).clamp(0.02, 0.4);
-            i.text = p.text.unwrap_or_else(|| i.text.clone());
-            i.color = p.color.unwrap_or_else(|| i.color.clone());
+            i.style = merged(&i.style, patch)?;
+            self.pack();
         }
         Ok(())
+    }
+
+    /// Gives every caption the look of this one.
+    pub fn restyle_captions(&mut self, id: u32) {
+        let Some(from) = self.get(id).map(|i| i.style.clone()) else { return };
+        for i in self.items.iter_mut().filter(|i| i.kind == Kind::Caption) {
+            i.style = Style { text: std::mem::take(&mut i.style.text), ..from.clone() };
+        }
+    }
+
+    /// Replaces all captions with ones grouped from timed words: `[{text, start, end}]`.
+    pub fn caption_words(&mut self, words: &str) -> Result<usize, JsError> {
+        let groups = group_words(serde_json::from_str(words)?);
+        self.items.retain(|i| i.kind != Kind::Caption);
+        for g in &groups {
+            let start = g[0].start;
+            let text = g.iter().map(|w| w.text.trim()).collect::<Vec<_>>().join(" ");
+            let id = self.insert(Kind::Caption, 0, start, g[g.len() - 1].end - start, 0.0, &text);
+            if let Some(i) = self.get(id) {
+                i.words = g.iter().map(|w| w.start - start).collect();
+                i.style.highlight = true;
+            }
+        }
+        Ok(groups.len())
     }
 
     /// Adds every cue of an SRT or WebVTT file as a caption; returns how many were added.
@@ -219,7 +345,6 @@ impl Timeline {
 
     fn insert(&mut self, kind: Kind, media: u32, start: f64, dur: f64, limit: f64, text: &str) -> u32 {
         self.next_id += 1;
-        let caption = kind == Kind::Caption;
         self.items.push(Item {
             id: self.next_id,
             kind,
@@ -228,12 +353,14 @@ impl Timeline {
             offset: 0.0,
             dur: dur.max(MIN_DUR),
             limit,
-            volume: 1.0,
-            text: text.into(),
-            x: 0.5,
-            y: if caption { 0.88 } else { 0.5 },
-            size: if caption { 0.05 } else { 0.1 },
-            color: "#ffffff".into(),
+            overlap: 0.0,
+            speed: 1.0,
+            words: Vec::new(),
+            style: match kind {
+                Kind::Caption => Style { text: text.into(), y: 0.88, size: 0.05, ..Style::default() },
+                Kind::Overlay => Style { x: 0.76, y: 0.26, scale: 0.4, ..Style::default() },
+                _ => Style { text: text.into(), ..Style::default() },
+            },
         });
         self.pack();
         self.next_id
@@ -241,11 +368,88 @@ impl Timeline {
 
     fn pack(&mut self) {
         let mut at = 0.0;
+        let mut prev_dur: Option<f64> = None;
         for i in self.items.iter_mut().filter(|i| i.kind.is_main()) {
-            i.start = at;
-            at += i.dur;
+            i.overlap = match prev_dur {
+                // Half of each clip at most, so the transitions on its two ends never meet.
+                Some(prev) if i.style.transition != "none" => i.style.transition_dur.min(prev / 2.0).min(i.dur / 2.0),
+                _ => 0.0,
+            };
+            i.start = at - i.overlap;
+            at = i.start + i.dur;
+            prev_dur = Some(i.dur);
         }
     }
+}
+
+fn merged(style: &Style, patch: &str) -> serde_json::Result<Style> {
+    let mut all = serde_json::to_value(style)?;
+    let patch: serde_json::Map<String, serde_json::Value> = serde_json::from_str(patch)?;
+    all.as_object_mut().expect("a struct is an object").extend(patch);
+    let mut style: Style = serde_json::from_value(all)?;
+    style.clamp();
+    Ok(style)
+}
+
+/// Breaks after a sentence, at a pause, or when a line would get too long to read.
+fn group_words(words: Vec<Word>) -> Vec<Vec<Word>> {
+    let mut groups: Vec<Vec<Word>> = Vec::new();
+    for mut w in words.into_iter().filter(|w| !w.text.trim().is_empty()) {
+        w.end = w.end.max(w.start + 0.05);
+        let fits = groups.last().and_then(|g| g.last().map(|last| (g, last))).is_some_and(|(g, last)| {
+            let chars: usize = g.iter().chain([&w]).map(|w| w.text.trim().chars().count() + 1).sum();
+            chars <= 36 && w.start - last.end < 0.7 && !last.text.trim().ends_with(['.', '?', '!'])
+        });
+        match groups.last_mut() {
+            Some(g) if fits => g.push(w),
+            _ => groups.push(vec![w]),
+        }
+    }
+    groups
+}
+
+/// Changes speed without changing pitch (WSOLA). Returns the new left channel, then the right one.
+#[wasm_bindgen]
+pub fn stretch(left: &[f32], right: &[f32], speed: f64) -> Vec<f32> {
+    const WINDOW: i64 = 2048;
+    const HOP: i64 = WINDOW / 2;
+    const SEARCH: i64 = 600;
+    let at = |ch: &[f32], i: i64| usize::try_from(i).ok().and_then(|i| ch.get(i)).copied().unwrap_or(0.0);
+    let len = (left.len() as f64 / speed).round() as usize;
+    let mut out = vec![0.0f32; len * 2];
+    let mut natural: Option<i64> = None;
+    let mut pos = -HOP;
+    while pos < len as i64 {
+        let ideal = (pos as f64 * speed).round() as i64;
+        // Among nearby segments, take the one that best continues what was just written.
+        let from = natural.map_or(ideal, |n| {
+            let score = |c: i64| -> f32 {
+                (0..WINDOW)
+                    .step_by(4)
+                    .map(|k| (at(left, c + k) + at(right, c + k)) * (at(left, n + k) + at(right, n + k)))
+                    .sum()
+            };
+            let mut best = (score(ideal), ideal);
+            for c in (ideal - SEARCH..=ideal + SEARCH).step_by(4) {
+                let s = score(c);
+                if s > best.0 {
+                    best = (s, c);
+                }
+            }
+            best.1
+        });
+        for k in 0..WINDOW {
+            let o = pos + k;
+            if o >= 0 && o < len as i64 {
+                let fade = 0.5 - 0.5 * (std::f32::consts::TAU * k as f32 / WINDOW as f32).cos();
+                out[o as usize] += at(left, from + k) * fade;
+                out[len + o as usize] += at(right, from + k) * fade;
+            }
+        }
+        natural = Some(from + HOP);
+        pos += HOP;
+    }
+    out
 }
 
 fn parse_cues(file: &str) -> Vec<(f64, f64, String)> {
@@ -365,5 +569,67 @@ mod tests {
         assert_eq!(parse_cues(srt), [(1.5, 3.0, "Hi there\nI <3 you".into())]);
         let vtt = "WEBVTT\n\n01:02.250 --> 01:04.000 align:start\nHello";
         assert_eq!(parse_cues(vtt), [(62.25, 64.0, "Hello".into())]);
+    }
+
+    #[test]
+    fn speed_keeps_the_same_source_range() {
+        let (mut t, a, b) = two_clips();
+        t.trim_left(a, 8.0);
+        t.set_speed(a, 2.0);
+        assert_eq!((t.items[0].offset, t.items[0].dur, t.get(b).unwrap().start), (2.0, 4.0, 4.0));
+        t.trim_left(a, 99.0);
+        assert_eq!((t.items[0].offset, t.items[0].dur), (0.0, 5.0));
+        assert!(t.split(a, 1.0));
+        assert_eq!((t.items[1].offset, t.items[1].dur), (2.0, 4.0));
+        t.trim_right(a, 99.0);
+        assert_eq!(t.items[0].dur, 5.0);
+    }
+
+    #[test]
+    fn transitions_overlap_but_never_meet() {
+        let (mut t, a, b) = two_clips();
+        assert!(t.update(b, r#"{"transition":"crossfade","transition_dur":1}"#).is_ok());
+        assert_eq!((t.items[1].start, t.items[1].overlap, t.duration()), (9.0, 1.0, 13.0));
+        t.trim_right(b, 0.5);
+        assert_eq!(t.items[1].overlap, 0.25);
+        t.move_to(b, 0.0); // the first clip has nothing to transition from
+        assert_eq!((t.items[0].id, t.items[0].overlap, t.get(a).unwrap().start), (b, 0.0, 0.5));
+    }
+
+    #[test]
+    fn saved_projects_survive_and_patches_are_clamped() {
+        let (mut t, a, _) = two_clips();
+        assert!(t.update(a, r#"{"volume":9,"warmth":-4,"fill":true}"#).is_ok());
+        let style = &t.items[0].style;
+        assert_eq!((style.volume, style.warmth, style.fill), (1.0, -1.0, true));
+        let loaded = Timeline::load(&t.items()).ok().unwrap();
+        assert_eq!(loaded.items, t.items);
+        assert_eq!(loaded.next_id, t.next_id);
+    }
+
+    #[test]
+    fn words_become_readable_captions() {
+        let mut t = Timeline::new();
+        t.insert(Kind::Caption, 0, 0.0, 1.0, 0.0, "old");
+        let words = r#"[{"text":" Hi","start":1,"end":1.2},{"text":" there.","start":1.25,"end":1.5},
+            {"text":" Next","start":1.6,"end":1.9},{"text":" later","start":4,"end":4.5}]"#;
+        assert_eq!(t.caption_words(words).ok(), Some(3));
+        assert_eq!((t.items[0].style.text.as_str(), &t.items[0].words), ("Hi there.", &vec![0.0, 0.25]));
+        assert_eq!((t.items[2].start, t.items[2].dur), (4.0, 0.5));
+    }
+
+    #[test]
+    fn stretch_changes_length_but_not_pitch() {
+        let tone: Vec<f32> = (0..48000).map(|n| (n as f32 * 440.0 * std::f32::consts::TAU / 48000.0).sin()).collect();
+        for speed in [0.5, 2.0] {
+            let out = stretch(&tone, &tone, speed);
+            let left = &out[..out.len() / 2];
+            assert_eq!(left.len(), (48000.0 / speed) as usize);
+            let middle = &left[4800..left.len() - 4800];
+            let crossings = middle.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count() as f64;
+            let hz = crossings * 48000.0 / middle.len() as f64;
+            assert!((hz - 440.0).abs() < 8.0, "{hz} Hz at {speed}x");
+            assert!(middle.iter().any(|v| *v > 0.9) && middle.iter().all(|v| *v < 1.05));
+        }
     }
 }

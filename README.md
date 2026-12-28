@@ -1,11 +1,15 @@
 # SnipFlow
 Capcut alternative written in Rust
 
-Trim, split and reorder clips on a timeline, add text, captions (typed or from .srt/.vtt) and music, then export an MP4.
-Everything runs in the browser; files are never uploaded.
+Trim, split, reorder and speed up clips on a timeline, then export an MP4. Also: overlays, transitions, color looks, crop and zoom,
+animated text, captions (typed, from .srt/.vtt, or from speech), music with fades and ducking, and voiceover.
 
-- `src/lib.rs`: the timeline engine (trim, split, reorder, undo, caption files), compiled to WebAssembly
-- `web/`: the interface, preview and MP4 export (WebCodecs through [mediabunny](https://mediabunny.dev))
+Everything runs in the browser and files are never uploaded. Projects are saved in the browser's IndexedDB.
+Captions from speech download a Whisper model from Hugging Face on first use.
+
+- `src/lib.rs`: the timeline engine (edits, undo, transitions, caption files, time stretching), compiled to WebAssembly
+- `web/main.js`: the interface and playback; `scene.js` draws a frame and `sound.js` mixes audio for both preview and export
+- `web/export.js`: MP4 export (WebCodecs through [mediabunny](https://mediabunny.dev)); `captions.js` and `whisper.js`: speech recognition
 
 ## Run
 

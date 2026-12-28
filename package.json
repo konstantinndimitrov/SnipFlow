@@ -9,6 +9,12 @@
     "test": "cargo test"
   },
   "dependencies": {
+    "@fontsource/caveat": "^6.0.1",
+    "@fontsource/oswald": "^6.0.1",
+    "@fontsource/pacifico": "^6.0.1",
+    "@fontsource/playfair-display": "^6.0.1",
+    "@fontsource/rubik": "^6.0.0",
+    "@huggingface/transformers": "^4.4.0",
     "@mediabunny/aac-encoder": "^1.66.8",
     "mediabunny": "^1.66.8"
   },

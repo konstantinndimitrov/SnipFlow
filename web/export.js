@@ -1,105 +1,98 @@
 import {
-  AudioBufferSink, AudioBufferSource, BufferTarget, CanvasSink, CanvasSource, Mp4OutputFormat, Output,
-  QUALITY_HIGH, canEncodeAudio, getFirstEncodableVideoCodec,
+  AudioBufferSource, CanvasSink, CanvasSource, Mp4OutputFormat, Output, QUALITY_HIGH, StreamTarget,
+  canEncodeAudio, getFirstEncodableVideoCodec,
 } from 'mediabunny';
 import { registerAacEncoder } from '@mediabunny/aac-encoder';
-import { activeAt, drawPicture, drawText, isMain, isText } from './draw.js';
+import { drawScene, isText, loadFonts, sourceTime } from './scene.js';
+import { mix } from './sound.js';
 
 const FPS = 30;
-const RATE = 48000;
+const AUDIO_CHUNK = 30; // seconds; a whole number keeps the pieces sample-aligned
 
-/** Renders the timeline to an MP4. Resolves to { blob, codec }; rejects with AbortError when cancelled. */
-export async function exportMp4({ items, media, duration, width, height, signal, onProgress }) {
-  const codec = await getFirstEncodableVideoCodec(['avc', 'hevc', 'vp9', 'av1'], { width, height, quality: QUALITY_HIGH });
-  if (!codec) throw new Error('This browser cannot encode video. Use a current version of Chrome, Edge or Safari.');
+export async function ensureAac() {
+  if (!await canEncodeAudio('aac')) registerAacEncoder();
+}
 
-  const canvas = new OffscreenCanvas(width, height);
-  const ctx = canvas.getContext('2d', { alpha: false });
-  // shortcut: the MP4 is built in memory, switch to StreamTarget + showSaveFilePicker for exports near 2 GB.
-  const output = new Output({ format: new Mp4OutputFormat({ fastStart: 'in-memory' }), target: new BufferTarget() });
-  const video = new CanvasSource(canvas, { codec, quality: QUALITY_HIGH });
-  output.addVideoTrack(video, { frameRate: FPS });
+/** Renders the timeline into `file`, a FileSystemWritableFileStream. Resolves to the video codec used. */
+export async function exportMp4({ items, media, duration, width, height, file, signal, onProgress }) {
+  let done = false;
+  // A cancelled or failed export must not replace the file the user picked.
+  const guarded = new WritableStream({
+    write: chunk => file.write(chunk),
+    close: () => done ? file.close() : file.abort(),
+    abort: () => file.abort(),
+  });
+  const output = new Output({ format: new Mp4OutputFormat({ fastStart: false }), target: new StreamTarget(guarded, { chunked: true }) });
+  const players = new Map(); // item -> { frames, current }
 
   try {
-    const sound = await mixAudio(items, media, duration, signal);
+    const codec = await getFirstEncodableVideoCodec(['avc', 'hevc', 'vp9', 'av1'], { width, height, quality: QUALITY_HIGH });
+    if (!codec) throw new Error('This browser cannot encode video. Use a current version of Chrome, Edge or Safari.');
+    await loadFonts(items);
+    const canvas = new OffscreenCanvas(width, height);
+    const ctx = canvas.getContext('2d', { alpha: false });
+    const video = new CanvasSource(canvas, { codec, quality: QUALITY_HIGH });
+    output.addVideoTrack(video, { frameRate: FPS });
+
     let audio;
-    if (sound) {
-      if (!await canEncodeAudio('aac')) registerAacEncoder();
+    if (items.some(i => media.get(i.media)?.audio && i.volume)) {
+      await ensureAac();
       audio = new AudioBufferSource({ codec: 'aac', quality: QUALITY_HIGH });
       output.addAudioTrack(audio);
     }
     await output.start();
-    await Promise.all([
-      renderFrames({ items, media, duration, ctx, video, signal, onProgress }),
-      audio?.add(sound).then(() => audio.close()),
-    ]);
-    signal.throwIfAborted();
-    await output.finalize();
-  } catch (e) {
-    if (output.state !== 'finalized') await output.cancel();
-    throw e;
-  }
-  return { blob: new Blob([output.target.buffer], { type: 'video/mp4' }), codec };
-}
 
-async function renderFrames({ items, media, duration, ctx, video, signal, onProgress }) {
-  const total = Math.max(1, Math.round(duration * FPS));
-  let clip, frames;
-  try {
+    const total = Math.max(1, Math.round(duration * FPS));
+    const stretched = new Map();
+    const visual = items.filter(i => !isText(i) && media.get(i.media)?.video && i.kind !== 'audio');
     for (let n = 0; n < total; n++) {
       signal.throwIfAborted();
       const t = n / FPS;
-      const active = activeAt(items, t);
-      const main = active.find(isMain);
-      if (main !== clip) {
-        await frames?.return();
-        clip = main;
-        frames = main?.kind === 'video' ? clipFrames(main, media.get(main.media), n, total) : null;
+      if (audio && n % (AUDIO_CHUNK * FPS) === 0) {
+        const to = Math.min(t + AUDIO_CHUNK, total / FPS);
+        await audio.add(await mix({ items, media, from: t, to, stretched, signal }));
       }
-      const m = main && media.get(main.media);
-      if (frames) {
-        const src = (await frames.next()).value?.canvas;
-        drawPicture(ctx, src, src?.width, src?.height);
-      } else {
-        drawPicture(ctx, m?.bitmap, m?.width, m?.height);
-      }
-      active.filter(isText).forEach(i => drawText(ctx, i));
+      await Promise.all(visual.map(async item => {
+        const on = t >= item.start && t < item.start + item.dur;
+        let player = players.get(item);
+        if (on) {
+          if (!player) players.set(item, player = { frames: clipFrames(item, media.get(item.media), n, total) });
+          player.current = (await player.frames.next()).value?.canvas ?? player.current;
+        } else if (player) {
+          players.delete(item);
+          await player.frames.return();
+        }
+      }));
+      drawScene(ctx, items, t, item => {
+        const m = media.get(item.media);
+        if (m?.bitmap) return { src: m.bitmap, w: m.width, h: m.height };
+        const src = players.get(item)?.current;
+        return src && { src, w: src.width, h: src.height };
+      });
       await video.add(t, 1 / FPS);
       onProgress((n + 1) / total);
     }
+    video.close();
+    audio?.close();
+    signal.throwIfAborted();
+    done = true;
+    await output.finalize();
+    return codec;
+  } catch (e) {
+    done = false;
+    if (output.state === 'pending') await file.abort().catch(() => {});
+    else if (output.state !== 'finalized') await output.cancel();
+    throw e;
   } finally {
-    await frames?.return();
+    await Promise.all([...players.values()].map(p => p.frames.return()));
   }
-  video.close();
 }
 
 /** One decoded picture for every output frame the clip covers. */
 function clipFrames(item, m, first, total) {
   const times = [];
   for (let n = first; n < total && n / FPS < item.start + item.dur; n++) {
-    times.push(Math.max(m.first, n / FPS - item.start + item.offset));
+    times.push(Math.max(m.first, sourceTime(item, n / FPS)));
   }
-  return new CanvasSink(m.video, { poolSize: 2 }).canvasesAtTimestamps(times);
-}
-
-// shortcut: mixes the whole soundtrack in memory (~23 MB a minute), render in chunks for hour-long projects.
-async function mixAudio(items, media, duration, signal) {
-  const audible = items.filter(i => media.get(i.media)?.audio && i.volume > 0 && i.start < duration);
-  if (!audible.length) return null;
-  const mix = new OfflineAudioContext(2, Math.ceil(duration * RATE), RATE);
-  for (const item of audible) {
-    const gain = new GainNode(mix, { gain: item.volume });
-    gain.connect(mix.destination);
-    const end = item.offset + Math.min(item.dur, duration - item.start);
-    for await (const { buffer, timestamp } of new AudioBufferSink(media.get(item.media).audio).buffers(item.offset, end)) {
-      signal.throwIfAborted();
-      const skip = Math.max(0, item.offset - timestamp);
-      const length = Math.min(buffer.duration, end - timestamp) - skip;
-      if (length <= 0) continue;
-      const node = new AudioBufferSourceNode(mix, { buffer });
-      node.connect(gain);
-      node.start(item.start + timestamp + skip - item.offset, skip, length);
-    }
-  }
-  return mix.startRendering();
+  return new CanvasSink(m.video, { poolSize: 2, alpha: item.kind === 'overlay' }).canvasesAtTimestamps(times);
 }
