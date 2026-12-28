@@ -1,0 +1,25 @@
+{
+  "name": "snipflow",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "wasm": "wasm-pack build --target web --out-dir web/pkg",
+    "dev": "npm run wasm -- --dev && vite web",
+    "build": "npm run wasm && vite build web --outDir ../dist --emptyOutDir",
+    "test": "cargo test"
+  },
+  "dependencies": {
+    "@fontsource/caveat": "^6.0.1",
+    "@fontsource/oswald": "^6.0.1",
+    "@fontsource/pacifico": "^6.0.1",
+    "@fontsource/playfair-display": "^6.0.1",
+    "@fontsource/rubik": "^6.0.0",
+    "@huggingface/transformers": "^4.4.0",
+    "@mediabunny/aac-encoder": "^1.66.8",
+    "mediabunny": "^1.66.8"
+  },
+  "devDependencies": {
+    "vite": "^8.4.6",
+    "wasm-pack": "^0.15.2"
+  }
+}
