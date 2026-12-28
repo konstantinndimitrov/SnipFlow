@@ -476,4 +476,5 @@ addEventListener('drop', e => { e.preventDefault(); importFiles([...e.dataTransf
 addEventListener('beforeunload', e => { if (items.length) e.preventDefault(); });
 
 refresh();
+document.body.inert = false; // clicks before this point would have been lost
 requestAnimationFrame(t => { last = t; tick(t); });

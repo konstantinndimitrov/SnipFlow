@@ -6,6 +6,7 @@
   font: 14px/1.4 system-ui, sans-serif;
 }
 * { box-sizing: border-box; }
+body[inert] { opacity: .5; }
 [hidden] { display: none !important; }
 body { margin: 0; height: 100dvh; display: flex; flex-direction: column; background: var(--ink); color: var(--text); }
 h1 { font-size: 17px; font-weight: 750; letter-spacing: -.02em; margin: 0 12px 0 0; }
